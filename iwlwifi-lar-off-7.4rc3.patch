@@ -1,0 +1,53 @@
+--- a/mvm/mac80211.c
++++ b/mvm/mac80211.c
+@@ -175,20 +175,9 @@
+ 
+ void iwl_mvm_update_changed_regdom(struct iwl_mvm *mvm)
+ {
+-	bool changed;
+-	struct ieee80211_regdomain *regd;
+-
+-	if (!iwl_mvm_is_lar_supported(mvm))
+-		return;
+-
+-	regd = iwl_mvm_get_current_regdomain(mvm, &changed);
+-	if (!IS_ERR_OR_NULL(regd)) {
+-		/* only update the regulatory core if changed */
+-		if (changed)
+-			regulatory_set_wiphy_regd(mvm->hw->wiphy, regd);
+-
+-		kfree(regd);
+-	}
++	/* PATCH-LAR: le regdomain renvoye par le FW (LAR/MCC) n'est plus
++	 * applique a cfg80211 ; wireless-regdb fait foi.
++	 */
+ }
+ 
+ struct ieee80211_regdomain *iwl_mvm_get_current_regdomain(struct iwl_mvm *mvm,
+@@ -543,11 +532,7 @@
+ 	hw->wiphy->features |= NL80211_FEATURE_HT_IBSS;
+ 
+ 	hw->wiphy->regulatory_flags |= REGULATORY_ENABLE_RELAX_NO_IR;
+-	if (iwl_mvm_is_lar_supported(mvm))
+-		hw->wiphy->regulatory_flags |= REGULATORY_WIPHY_SELF_MANAGED;
+-	else
+-		hw->wiphy->regulatory_flags |= REGULATORY_CUSTOM_REG |
+-					       REGULATORY_DISABLE_BEACON_HINTS;
++	/* PATCH-LAR: wiphy non self-managed, pas de regd propre -> cfg80211 + regdb */
+ 
+ 	if (mvm->trans->mac_cfg->device_family >= IWL_DEVICE_FAMILY_AX210)
+ 		wiphy_ext_feature_set(hw->wiphy,
+--- a/mvm/ops.c
++++ b/mvm/ops.c
+@@ -865,10 +865,7 @@
+ 	ret = iwl_run_init_mvm_ucode(mvm);
+ 	if (ret && ret != -ERFKILL)
+ 		iwl_fw_dbg_error_collect(&mvm->fwrt, FW_DBG_TRIGGER_DRIVER);
+-	if (!ret && iwl_mvm_is_lar_supported(mvm)) {
+-		mvm->hw->wiphy->regulatory_flags |= REGULATORY_WIPHY_SELF_MANAGED;
+-		ret = iwl_mvm_init_mcc(mvm);
+-	}
++	/* PATCH-LAR: pas de self-managed ni d'init MCC -> regdomain gere par cfg80211 */
+ 
+ 	iwl_mvm_stop_device(mvm);
+ 

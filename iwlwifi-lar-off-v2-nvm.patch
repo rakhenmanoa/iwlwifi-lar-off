@@ -1,0 +1,20 @@
+--- a/mvm/nvm.c
++++ b/mvm/nvm.c
+@@ -627,7 +627,7 @@
+ 			return -EIO;
+ 	}
+ 
+-	retval = regulatory_set_wiphy_regd_sync(mvm->hw->wiphy, regd);
++	retval = 0; /* PATCH-LAR(nvm): regd FW non pousse a cfg80211 */
+ 	kfree(regd);
+ 	return retval;
+ }
+@@ -679,7 +679,7 @@
+ 		IWL_DEBUG_INFO(mvm, "SAR WGDS: geo profile %d is configured\n",
+ 			       wgds_tbl_idx);
+ 
+-	regulatory_set_wiphy_regd(mvm->hw->wiphy, regd);
++	/* PATCH-LAR(nvm): regd FW ignore */
+ 
+ out:
+ 	kfree(regd);
