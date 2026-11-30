@@ -192,6 +192,6 @@ iptables -C FORWARD -i "$APDEV" -o "$UP" -j ACCEPT 2>/dev/null || \
 iptables -C FORWARD -i "$UP" -o "$APDEV" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || \
 	iptables -A FORWARD -i "$UP" -o "$APDEV" -m state --state RELATED,ESTABLISHED -j ACCEPT
 
-# ---- 7) hostapd en avant-plan (tee du log)
+# --- 7) hostapd en avant-plan (tee du log)
 echo "--- demarrage hostapd sur $APDEV, canal $CH ---"
 hostapd -d "$CONF" 2>&1 | tee /tmp/hostapd-dual.log
