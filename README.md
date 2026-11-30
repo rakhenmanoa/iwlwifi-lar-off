@@ -197,6 +197,46 @@ Optimum retenu sur cette machine : **80 MHz, canal 36, 23 dBm, sans CAC**. Pour 
 il faut une radio dont le pilote annonce la détection radar jusqu'à 160 MHz (ath11k/ath12k,
 mt7915/mt7996).
 
+### Et dans un autre pays ?
+
+Les blocs 160 MHz sont par construction au nombre de trois : 5170–5330 (centre idx 50),
+5490–5650 (idx 114) et 5735–5895 (idx 163). Le 5 GHz non-DFS mondial se limite à
+5150–5250 et 5725–5850 : un bloc 160 n'échappe donc au DFS que si le pays autorise
+5250–5330 ou 5470–5725 sans DFS.
+
+Analyse de `db.txt` (wireless-regdb courant, 183 pays) : seules 5 règles accordent `@160`
+sans drapeau DFS.
+
+| Pays | Plage @160 non-DFS | Puissance | Bloc utilisable |
+|---|---|---|---|
+| `PA` Panama | 5470–5725 | 30 | 5490–5650, primaire 100, centre 114 |
+| `GT` Guatemala | 5470–5725 (NO-OUTDOOR) | 250 mW | idem |
+| `ID` Indonésie | 5150–5350 (NO-OUTDOOR) | 200 mW | 5170–5330, primaire 36, centre 50 |
+| `RU` Russie | 5150–5350 et 5650–5850 | 100 / 200 mW | idem, ou 5735–5850 partiel |
+
+Avec un de ces domaines il n'y a pas de CAC : `params->radar_detect` vaut 0, la condition
+`params->radar_detect != (c->radar_detect_widths & params->radar_detect)` devient `0 != 0`,
+et l'appel qui échouait en `-ENOENT` passe. C'est le seul cas où le patch LAR + un
+`country_code` étranger débloquent le 160 en AP.
+
+Trois réserves :
+
+1. **Inutilisable légalement depuis la France** : émettre sur 5470–5725 sans CAC, ou sur
+   5150–5350 aux limites indonésiennes, sort du domaine autorisé, et les beacons
+   annonceraient un country IE `PA`/`GT`/`ID`. Le patch ne change rien à cela.
+2. **Le firmware n'est pas garanti capable de 160 en AP** : `hw vht capab` n'a pas le bit
+   VHT160, seul le HE (`ieee80211ax=1`, `he_oper_chwidth=2`) peut porter la largeur.
+   hostapd l'accepte (il est allé jusqu'au CAC) mais la partie 160 n'a jamais été
+   franchie.
+3. La base analysée est le `db.txt` courant du dépôt ; la version du paquet
+   `wireless-regdb` installé peut différer (règles RU et PA modifiées plusieurs fois).
+
+Test qui tranche (AP seul, quelques secondes) : `iw reg set PA`, conf hostapd avec
+`country_code=PA`, `channel=100`, `ieee80211ax=1`, `he_oper_chwidth=2`,
+`he_oper_centr_freq_seg0_idx=114`, **sans** `ieee80211h`/`ieee80211d`. Soit `AP-ENABLED`
+(le 160 n'était bloqué que par le CAC), soit `Could not set channel for kernel driver` /
+`-EINVAL` (le FW ne sait pas faire d'AP 160, définitif quel que soit le pays).
+
 ## 11. Erreurs connues
 
 | Message | Cause / solution |
