@@ -1,2 +1,236 @@
-# iwlwifi-lar-off
-Patch hors arbre iwlwifi/iwlmvm : neutralise le regdomain imposé par le firmware Intel (LAR) pour que wireless-regdb fasse foi — AP 5 GHz et AP+STA sur AX1650x sous Manjaro.
+# iwlwifi LAR off — AP 5 GHz sur Intel AX1650x sous Manjaro (FR)
+
+Patch hors arbre pour `iwlwifi`/`iwlmvm` : il empêche le firmware Intel d'imposer son
+propre domaine réglementaire à cfg80211, afin que **wireless-regdb** (`country FR`) fasse
+foi. Objectif concret : monter un AP 5 GHz avec `hostapd` sur une carte AX1650x, et pouvoir
+garder la connexion STA (mode « AP + STA » simultanés) sur la même radio.
+
+Testé sur : Manjaro, noyau `linux74`, Intel Killer AX1650x (`iwlwifi`, PCI `0000:09:00.0`,
+firmware `cc-a0-77.ucode`), regdomain `country FR: DFS-ETSI`.
+
+---
+
+## 1. Le problème
+
+Les cartes Intel AX200/AX201/AX210/AX1650 utilisent **LAR** (*Location Aware Regulatory*) :
+au démarrage, le firmware lit son MCC (OTP/NVM ou hint BIOS) et pousse le domaine
+réglementaire correspondant dans cfg80211. Le wiphy devient `self-managed` : cfg80211
+n'applique plus la base réglementaire du système pour ce phy, mais celle du firmware.
+
+Conséquences observées :
+
+- `iw reg get` affiche un bloc par `phy#N` avec le domaine du FW, et plus le domaine pays ;
+- `hostapd` refuse les canaux 5 GHz (`Frequency 5260 (secondary) not allowed for AP mode,
+  flags: 0x50979 RADAR`) ou sort en `AP-DISABLED` ;
+- un `WARN` dans `net/wireless/reg.c` (`regulatory_set_wiphy_regd_sync`) apparaît au chargement.
+
+## 2. Ce que font les patchs
+
+Deux patchs indépendants, **à appliquer tous les deux** :
+
+| Fichier | Cible | Effet |
+|---|---|---|
+| `iwlwifi-lar-off-7.4rc3.patch` | `mvm/mac80211.c`, `mvm/ops.c` | `iwl_mvm_update_changed_regdom()` devient vide ; plus de `REGULATORY_WIPHY_SELF_MANAGED`, plus de `CUSTOM_REG`/`DISABLE_BEACON_HINTS` ; plus de self-managed ni d'`iwl_mvm_init_mcc()` au démarrage. |
+| `iwlwifi-lar-off-v2-nvm.patch` (ou `patch-nvm-v2.sh`) | `mvm/nvm.c` | Les deux `regulatory_set_wiphy_regd*()` — init MCC synchrone et mise à jour CHUB — ne poussent plus rien vers cfg80211. |
+
+Ce qui **reste** intact : le firmware reçoit toujours son MCC, `mvm->mcc_src` et
+`lar_regdom_set` sont toujours renseignés, la SAR/le WGDS sont toujours lus. On ne
+désactive que la propagation du domaine FW vers la pile réseau.
+
+Ce qui change : c'est `wireless-regdb` qui décide, donc `iw reg set FR` (ou l'option module
+`ieee80211_regdom=FR`) est réellement appliqué — y compris les canaux DFS autorisés en AP.
+
+> Ce patch n'ajoute aucun canal non autorisé et ne contourne pas le DFS : il aligne
+> simplement le pilote sur la réglementation du pays choisi.
+
+## 3. Prérequis
+
+```bash
+sudo pacman -S --needed base-devel bc libelf linux74-headers wireless-regdb iw hostapd dnsmasq
+```
+
+Adapte `linux74-headers` au paquet noyau réellement installé (`pacman -Q | grep '^linux'`).
+`wireless-regdb` est indispensable : sans `/lib/firmware/regulatory.db`, cfg80211 reste en
+`world` et aucun canal DFS n'est disponible, patch ou pas.
+
+## 4. Récupérer les sources du bon noyau
+
+Les `.ko` doivent être compilés avec **exactement** la version qui tourne (`uname -r`).
+
+```bash
+KREL=$(uname -r); KREL=${KREL%%-*}
+mkdir -p ~/iwl-build && cd ~/iwl-build
+curl -LO https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KREL.tar.xz
+tar xf linux-$KREL.tar.xz
+rm -rf iwlwifi && cp -r linux-$KREL/drivers/net/wireless/intel/iwlwifi iwlwifi
+cd iwlwifi
+```
+
+## 5. Patcher
+
+```bash
+patch -p1 --dry-run < /chemin/iwlwifi-lar-off-7.4rc3.patch   # doit lister mvm/mac80211.c et mvm/ops.c
+patch -p1           < /chemin/iwlwifi-lar-off-7.4rc3.patch
+bash /chemin/patch-nvm-v2.sh
+# attendu : 2 marqueurs "PATCH-LAR(nvm)" et 0 occurrence restante de regulatory_set_wiphy_regd
+```
+
+`patch-nvm-v2.sh` fait la même chose que `iwlwifi-lar-off-v2-nvm.patch` en version
+idempotente (elle sauvegarde `mvm/nvm.c.orig-lar`). Les deux marqueurs `PATCH-LAR` dans
+`mvm/mac80211.c` et `mvm/ops.c` sont vérifiés par le script de compilation.
+
+## 6. Compiler et installer
+
+```bash
+SRC=~/iwl-build/iwlwifi bash /chemin/build-iwlwifi-manjaro.sh install
+```
+
+Le script compile contre les headers du noyau courant puis installe les `.ko` dans
+`/usr/lib/modules/$(uname -r)/updates/`, lance `depmod -a` et recharge les modules.
+
+À la main, c'est équivalent — **il suffit de déposer les `.ko`**, le patch est entièrement
+contenu dans les modules compilés :
+
+```bash
+KVER=$(uname -r); MODDIR=/usr/lib/modules/$KVER/updates
+modinfo -F vermagic ~/iwl-build/iwlwifi/iwlwifi.ko     # doit finir par $KVER
+while IFS= read -r ko; do sudo install -D -m644 "$ko" "$MODDIR/$(basename "$ko")"; done \
+  < <(find ~/iwl-build/iwlwifi -name '*.ko')
+sudo depmod -a "$KVER"
+sudo modprobe -r iwlmvm iwlwifi && sudo modprobe iwlmvm
+```
+
+Règles :
+
+- copier le **jeu complet** (`iwlwifi.ko` + `mvm/iwlmvm.ko`, et `mld/iwlmld.ko` s'il a été
+  produit) : jamais un module patché avec un module stock ;
+- si `lsinitcpio /boot/initramfs-$KVER.img | grep -i iwlwifi` renvoie quelque chose, il faut
+  `sudo mkinitcpio -P`, sinon la version de l'initrd gagne sur `updates/`.
+
+## 7. Regdomain FR au démarrage
+
+```bash
+# a) au chargement de cfg80211 (pris en compte dès l'initrd)
+echo 'options cfg80211 ieee80211_regdom=FR' | sudo tee /etc/modprobe.d/99-regdom-fr.conf
+```
+
+Si `cfg80211` est compilé en dur (`zgrep CONFIG_CFG80211= /proc/config.gz` → `y`), utiliser
+la ligne de commande noyau à la place : `cfg80211.ieee80211_regdom=FR` dans
+`GRUB_CMDLINE_LINUX_DEFAULT`, puis `sudo update-grub`.
+
+```bash
+# b) filet de sécurité, si un country IE d'AP étranger ou wpa_supplicant a rétréci le domaine
+sudo tee /etc/systemd/system/regdom-fr.service >/dev/null <<'EOF'
+[Unit]
+Description=Force le regdomain Wi-Fi FR
+After=NetworkManager.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/iw reg set FR
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl enable --now regdom-fr.service
+```
+
+## 8. Vérifier
+
+```bash
+modinfo -F srcversion iwlwifi ; modinfo -F srcversion iwlmvm   # patch : 2339E7C5A08D39A222DB9FE
+modinfo -n iwlwifi                       # doit pointer .../updates/iwlwifi.ko
+iw reg get | head -3                     # country FR: DFS-ETSI
+iw reg get | grep -i self-managed        # doit ne rien renvoyer
+iw list | sed -n '/Frequencies/,/^$/p'    # canaux AP attendus, dont 36-48 et les DFS
+```
+
+`iw reg get` ne doit plus afficher de domaine propre par `phy#N` : c'est la signature que le
+patch est actif.
+
+## 9. AP + STA simultanés — `dual-ap-sta.sh`
+
+Contrainte iwlwifi/AX200 : `#channels <= 1` — l'AP doit être sur **le même canal** que la
+connexion STA en cours pour que les deux restent associés. Le script lit le canal de
+l'uplink et génère la conf hostapd en conséquence (20/40/80 MHz, `ht_capab`, `seg0`).
+
+```bash
+sudo bash dual-ap-sta.sh [uplink] [ssid] [passphrase]   # défauts : wlp9s0 test-lar-off
+sudo bash dual-ap-sta.sh --down
+```
+
+Il crée `ap0` (`iw phy ... interface add ap0 type __ap`), le marque `unmanaged` dans
+NetworkManager, écrit `/etc/hostapd/hostapd-dual.conf`, pose `10.10.10.1/24` + dnsmasq
+(`/run/dnsmasq-ap0.pid`) et le NAT vers l'uplink, puis lance `hostapd -d`.
+
+- Ne jamais arrêter/redémarrer NetworkManager : il porte le `wpa_supplicant` de l'uplink.
+- Ne pas faire `nmcli radio wifi off` : rfkill soft-block, et l'AP tombe avec la STA.
+- Démonter : `sudo bash dual-ap-sta.sh --down` (supprime `ap0`, les règles iptables, le
+  fichier `unmanaged`, et rend l'interface à NetworkManager).
+
+Débits mesurés dans cette configuration (80 MHz, canal 36, client ath11k QCNFA765) :
+297 Mbit/s client→PC, 576 Mbit/s PC→client, STA à `866.7 Mbit/s VHT-MCS9 80 MHz NSS2`,
+`signal avg -47 dBm`.
+
+## 10. 160 MHz : impossible en France sur cette carte
+
+Résultat du test, à garder en tête avant de retenter :
+
+- En France, la seule allocation 160 MHz est **5470–5725 MHz**, entièrement DFS → CAC
+  obligatoire avant émission.
+- hostapd accepte le canal si `ieee80211h=1` **et** `ieee80211d=1` (+ `country_code=FR`)
+  sont présents, sinon : `Frequency 5260 (secondary) not allowed for AP mode, flags: … RADAR`.
+  Ensuite : `DFS start CAC on 5180 MHz`, `width=2, seg0=50, cac_time=60s`.
+- Puis `nl80211: Failed to start radar detection: -2 (No such file or directory)` et
+  `AP-DISABLED`.
+
+La cause n'est pas une erreur de configuration : `ieee80211_start_radar_detection()` passe
+par `ieee80211_link_use_channel()`, qui échoue dans `ieee80211_check_combinations()` parce
+que `iwl_mvm_iface_combinations[]` n'annonce aucun `radar_detect_widths` (le firmware ne
+sait pas faire de détection radar en AP). L'erreur remonte masquée en `-ENOENT` par
+`ieee80211_try_nan_chan_evacuation()` — d'où le « No such file or directory » trompeur.
+
+Conséquence : **aucun canal DFS n'est utilisable en AP** avec iwlwifi, donc pas de 160 MHz
+en FR, et pas de 80 MHz sur 52-64 / 100-144 non plus. Ne pas patcher `radar_detect_widths`
+pour forcer le DFS : émettre sans CAC est non conforme, et le firmware n'a pas la détection
+radar de toute façon.
+
+Optimum retenu sur cette machine : **80 MHz, canal 36, 23 dBm, sans CAC**. Pour du 160 MHz,
+il faut une radio dont le pilote annonce la détection radar jusqu'à 160 MHz (ath11k/ath12k,
+mt7915/mt7996).
+
+## 11. Erreurs connues
+
+| Message | Cause / solution |
+|---|---|
+| `Frequency 5260 … not allowed for AP mode, flags: … RADAR` | ajouter `ieee80211h=1` + `ieee80211d=1` + `country_code=FR` |
+| `80/80+80 MHz: no second channel offset` | hostapd exige `ht_capab=[HT40±]` et `vht_oper_centr_freq_seg0_idx` |
+| `Failed to start radar detection: -2` | DFS impossible en AP avec iwlwifi (voir §10) |
+| `RTNETLINK answers: Device or resource busy` sur `ap0` | interface non `unmanaged` dans NetworkManager |
+| `rfkill` : `Soft blocked: yes` | `nmcli radio wifi on` puis `rfkill unblock wlan` |
+| `version magic … should be …` | `.ko` compilé pour un autre `uname -r` → recompiler |
+| `iw reg get` reste en `world` | `wireless-regdb` absent (`/lib/firmware/regulatory.db`) |
+| `WARN … regulatory_set_wiphy_regd_sync` | patch 0002 non appliqué |
+
+## 12. Mise à jour du noyau
+
+`uname -r` change → `/usr/lib/modules/<nouveau>/updates/` est vide et le `iwlwifi` stock
+revient : refaire §4 à §8. Le regdomain, lui, persiste (`/etc/modprobe.d` et l'unité systemd).
+
+## 13. Retour arrière
+
+```bash
+KVER=$(uname -r)
+sudo rm -f /usr/lib/modules/$KVER/updates/{iwlwifi,iwlmvm,iwlmld}.ko
+sudo depmod -a $KVER
+sudo mkinitcpio -P          # si iwlwifi était dans l'initramfs
+sudo modprobe -r iwlmvm iwlwifi && sudo modprobe iwlmvm
+```
+
+## Fichiers
+
+```
+iwlwifi-lar-off-7.4rc3.patch    patch 0001 — mac80211.c + ops.c (fin du self-managed)
+iwlwifi-lar-off-v2-nvm.patch    patch 0002 — nvm.c (fin des push de regd FW)
+patch-nvm-v2.sh                 application idempotente du patch 0002
+build-iwlwifi-manjaro.sh        compilation hors arbre + installation dans updates/
+dual-ap-sta.sh                  AP + STA simultanés (même canal que l'uplink) + NAT
+```
