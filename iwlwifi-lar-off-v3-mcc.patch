@@ -1,6 +1,6 @@
-# Patch 0003 - iwlwifi/iwlmvm : parametre de module lar_mcc=XX qui impose le pays (MCC) au firmware.
-# A appliquer APRES les patchs 0001 et 0002.  Usage : options iwlmvm lar_mcc=FR
-# Le firmware applique alors SA table pour ce pays (5 GHz actif, DFS, puissance).
+# Patch 0003 (v2) - iwlwifi/iwlmvm : parametres de module lar_mcc=XX et lar_mcc_src=N.
+# Impose le pays (MCC) au firmware et journalise le pays que le firmware repond.
+# A appliquer APRES les patchs 0001 et 0002.  Usage : options iwlmvm lar_mcc=FR lar_mcc_src=2
 # Responsabilite : respecter la reglementation du pays ou la carte emet reellement.
 
 --- a/mvm/nvm.c
@@ -14,19 +14,25 @@
  #include "iwl-trans.h"
  #include "iwl-csr.h"
  #include "mvm.h"
-@@ -576,6 +578,21 @@ iwl_mvm_update_mcc(struct iwl_mvm *mvm, const char *alpha2,
+@@ -576,6 +578,27 @@ iwl_mvm_update_mcc(struct iwl_mvm *mvm, const char *alpha2,
  	return resp_cp;
  }
  
 +/* PATCH-LAR(mcc): pays (MCC) impose au firmware, ex. options iwlmvm lar_mcc=FR
 + * Vide = comportement d'origine (le firmware detecte son pays).
++ * lar_mcc_src : "source" du MCC envoye au firmware (enum iwl_mcc_source) ;
++ * 2 = BIOS (defaut), 9 = API pilote, 0 = ancien firmware, 1 = ME, 5 = Wi-Fi.
 + * Le firmware applique ensuite SA table pour ce pays (canaux, DFS, puissance) :
 + * l'utilisateur reste responsable du respect de la reglementation locale.
 + */
 +static char lar_mcc[3];
++static int lar_mcc_src = MCC_SOURCE_BIOS;
 +module_param_string(lar_mcc, lar_mcc, sizeof(lar_mcc), 0444);
++module_param(lar_mcc_src, int, 0444);
 +MODULE_PARM_DESC(lar_mcc,
 +		 "Code pays ISO a 2 lettres majuscules impose au firmware (LAR), vide = auto");
++MODULE_PARM_DESC(lar_mcc_src,
++		 "Source du MCC envoye au firmware (enum iwl_mcc_source, defaut 2 = BIOS)");
 +
 +static bool iwl_mvm_lar_mcc_valid(void)
 +{
@@ -36,27 +42,31 @@
  int iwl_mvm_init_mcc(struct iwl_mvm *mvm)
  {
  	bool tlv_lar;
-@@ -627,6 +644,29 @@ int iwl_mvm_init_mcc(struct iwl_mvm *mvm)
+@@ -627,6 +650,33 @@ int iwl_mvm_init_mcc(struct iwl_mvm *mvm)
  			return -EIO;
  	}
  
 +	/* PATCH-LAR(mcc): le pays demande ecrase celui du BIOS / de la detection.
-+	 * En cas d'echec on garde le regdomain precedent (jamais fatal).
++	 * On journalise le pays que le firmware REPOND (il peut refuser ou garder
++	 * une source plus prioritaire). Jamais fatal : en cas d'echec on garde
++	 * le regdomain precedent.
 +	 */
 +	if (lar_mcc[0] && iwl_mvm_is_wifi_mcc_supported(mvm)) {
 +		if (iwl_mvm_lar_mcc_valid()) {
 +			struct ieee80211_regdomain *forced;
 +
 +			forced = iwl_mvm_get_regdomain(mvm->hw->wiphy, lar_mcc,
-+						       MCC_SOURCE_BIOS, NULL);
++						       lar_mcc_src, NULL);
 +			if (!IS_ERR_OR_NULL(forced)) {
++				IWL_INFO(mvm,
++					 "LAR: MCC demande %s (source %d) -> le firmware repond %c%c\n",
++					 lar_mcc, lar_mcc_src,
++					 forced->alpha2[0], forced->alpha2[1]);
 +				kfree(regd);
 +				regd = forced;
-+				IWL_INFO(mvm, "LAR: MCC impose au firmware : %s\n",
-+					 lar_mcc);
 +			} else {
-+				IWL_ERR(mvm, "LAR: le firmware refuse le MCC '%s'\n",
-+					lar_mcc);
++				IWL_ERR(mvm, "LAR: le firmware refuse le MCC '%s' (source %d)\n",
++					lar_mcc, lar_mcc_src);
 +			}
 +		} else {
 +			IWL_ERR(mvm, "LAR: lar_mcc invalide (2 lettres majuscules attendues)\n");
