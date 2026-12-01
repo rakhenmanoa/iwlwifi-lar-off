@@ -1,0 +1,32 @@
+# Patch 0004 - diagnostic LAR : journalise le pays courant du firmware, le statut brut et le nombre de canaux
+# renvoyes a notre MCC (lar_mcc). A appliquer APRES 0001, 0002 et 0003 (v2).
+
+--- a/mvm/nvm.c
++++ b/mvm/nvm.c
+@@ -658,6 +658,26 @@ int iwl_mvm_init_mcc(struct iwl_mvm *mvm)
+ 	if (lar_mcc[0] && iwl_mvm_is_wifi_mcc_supported(mvm)) {
+ 		if (iwl_mvm_lar_mcc_valid()) {
+ 			struct ieee80211_regdomain *forced;
++			struct iwl_mcc_update_resp_v8 *dbg;
++
++			/* PATCH-LAR(diag) : pays courant AVANT notre demande, puis
++			 * statut brut de la reponse du firmware a notre MCC.
++			 */
++			IWL_INFO(mvm, "LAR: pays courant du firmware avant demande : %c%c\n",
++				 regd->alpha2[0], regd->alpha2[1]);
++			dbg = iwl_mvm_update_mcc(mvm, lar_mcc, lar_mcc_src);
++			if (!IS_ERR_OR_NULL(dbg)) {
++				IWL_INFO(mvm,
++					 "LAR: reponse brute FW : status=%u mcc=0x%04x source=%u canaux=%u cap=0x%08x\n",
++					 le32_to_cpu(dbg->status),
++					 le16_to_cpu(dbg->mcc), dbg->source_id,
++					 le32_to_cpu(dbg->n_channels),
++					 le32_to_cpu(dbg->cap));
++				kfree(dbg);
++			} else {
++				IWL_INFO(mvm, "LAR: reponse brute FW : erreur %ld\n",
++					 PTR_ERR_OR_ZERO(dbg));
++			}
+ 
+ 			forced = iwl_mvm_get_regdomain(mvm->hw->wiphy, lar_mcc,
+ 						       lar_mcc_src, NULL);
