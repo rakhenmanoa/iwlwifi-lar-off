@@ -1,0 +1,68 @@
+# Patch 0003 - iwlwifi/iwlmvm : parametre de module lar_mcc=XX qui impose le pays (MCC) au firmware.
+# A appliquer APRES les patchs 0001 et 0002.  Usage : options iwlmvm lar_mcc=FR
+# Le firmware applique alors SA table pour ce pays (5 GHz actif, DFS, puissance).
+# Responsabilite : respecter la reglementation du pays ou la carte emet reellement.
+
+--- a/mvm/nvm.c
++++ b/mvm/nvm.c
+@@ -6,6 +6,8 @@
+  */
+ #include <linux/firmware.h>
+ #include <linux/rtnetlink.h>
++#include <linux/module.h>
++#include <linux/ctype.h>
+ #include "iwl-trans.h"
+ #include "iwl-csr.h"
+ #include "mvm.h"
+@@ -576,6 +578,21 @@ iwl_mvm_update_mcc(struct iwl_mvm *mvm, const char *alpha2,
+ 	return resp_cp;
+ }
+ 
++/* PATCH-LAR(mcc): pays (MCC) impose au firmware, ex. options iwlmvm lar_mcc=FR
++ * Vide = comportement d'origine (le firmware detecte son pays).
++ * Le firmware applique ensuite SA table pour ce pays (canaux, DFS, puissance) :
++ * l'utilisateur reste responsable du respect de la reglementation locale.
++ */
++static char lar_mcc[3];
++module_param_string(lar_mcc, lar_mcc, sizeof(lar_mcc), 0444);
++MODULE_PARM_DESC(lar_mcc,
++		 "Code pays ISO a 2 lettres majuscules impose au firmware (LAR), vide = auto");
++
++static bool iwl_mvm_lar_mcc_valid(void)
++{
++	return isupper(lar_mcc[0]) && isupper(lar_mcc[1]) && !lar_mcc[2];
++}
++
+ int iwl_mvm_init_mcc(struct iwl_mvm *mvm)
+ {
+ 	bool tlv_lar;
+@@ -627,6 +644,29 @@ int iwl_mvm_init_mcc(struct iwl_mvm *mvm)
+ 			return -EIO;
+ 	}
+ 
++	/* PATCH-LAR(mcc): le pays demande ecrase celui du BIOS / de la detection.
++	 * En cas d'echec on garde le regdomain precedent (jamais fatal).
++	 */
++	if (lar_mcc[0] && iwl_mvm_is_wifi_mcc_supported(mvm)) {
++		if (iwl_mvm_lar_mcc_valid()) {
++			struct ieee80211_regdomain *forced;
++
++			forced = iwl_mvm_get_regdomain(mvm->hw->wiphy, lar_mcc,
++						       MCC_SOURCE_BIOS, NULL);
++			if (!IS_ERR_OR_NULL(forced)) {
++				kfree(regd);
++				regd = forced;
++				IWL_INFO(mvm, "LAR: MCC impose au firmware : %s\n",
++					 lar_mcc);
++			} else {
++				IWL_ERR(mvm, "LAR: le firmware refuse le MCC '%s'\n",
++					lar_mcc);
++			}
++		} else {
++			IWL_ERR(mvm, "LAR: lar_mcc invalide (2 lettres majuscules attendues)\n");
++		}
++	}
++
+ 	retval = 0; /* PATCH-LAR(nvm): regd FW non pousse a cfg80211 */
+ 	kfree(regd);
+ 	return retval;

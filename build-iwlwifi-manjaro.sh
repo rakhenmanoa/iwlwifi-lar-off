@@ -24,6 +24,12 @@ if grep -q 'regulatory_set_wiphy_regd' "$SRC/mvm/nvm.c"; then
     die "$SRC/mvm/nvm.c appelle encore regulatory_set_wiphy_regd* : patch nvm incomplet"
 fi
 
+if grep -q 'PATCH-LAR(mcc)' "$SRC/mvm/nvm.c"; then
+    echo ">> patch 0003 (lar_mcc) present : option 'options iwlmvm lar_mcc=XX' disponible"
+else
+    echo "?? patch 0003 (lar_mcc) absent : le firmware garde son propre pays (voir README, section 14)" >&2
+fi
+
 # Les sources doivent correspondre au noyau qui tourne (sinon vermagic/ABI incoherents).
 SRC_VER_FILE="$SRC/../.kernel-version"          # optionnel : ecrit par l'utilisateur (ex. 7.4.0-rc4)
 if [ -f "$SRC_VER_FILE" ]; then

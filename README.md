@@ -271,12 +271,54 @@ Test qui tranche (AP seul, quelques secondes) : `iw reg set PA`, conf hostapd av
 | `iw reg get` reste en `world` | `wireless-regdb` absent (`/lib/firmware/regulatory.db`) |
 | `WARN … regulatory_set_wiphy_regd_sync` | patch 0002 non appliqué |
 
-## 12. Mise à jour du noyau
+## 12. Imposer le pays au firmware — patch 0003 (`lar_mcc`)
+
+**Constat (testé à Madagascar, Linux 7.4-rc4, AX1650x, `cc-a0-77`)** : avec les patchs 0001/0002,
+cfg80211 suit `wireless-regdb`, mais le **firmware garde sa propre table** pour le pays qu'il
+détecte. Ici `iw reg get` (modules stock) donnait `phy#N (self-managed) country MG` avec **tous
+les canaux 5 GHz en `PASSIVE-SCAN`** et seul le 2,4 GHz émettant. Conséquences :
+
+- modules stock : hostapd abandonne sur 5 GHz (canal passif) ;
+- modules patchés : `Beacon set failed: -5` et, dans `dmesg`, `FW error in SYNC CMD
+  LINK_CONFIG_CMD` puis `Device error - SW reset` (le firmware plante), sur 5 GHz, quel que
+  soit le domaine cfg80211 (`FR`, `PA`) ou la largeur (80/160 MHz) ;
+- un AP en **2,4 GHz** démarre normalement (`AP-ENABLED`, canal 1).
+
+Le firmware ne reçoit jamais de pays de la part du pilote (il ne demande que `"ZZ"` = « pays
+actuel »). Le patch 0003 ajoute un paramètre de module qui lui envoie un MCC explicite, par le
+même chemin que le MCC fourni par le BIOS :
+
+```bash
+cd ~/iwl-build/iwlwifi
+patch -p1 --dry-run < /chemin/iwlwifi-lar-off-v3-mcc.patch
+patch -p1           < /chemin/iwlwifi-lar-off-v3-mcc.patch
+```
+
+```bash
+# compiler/installer comme au §6, puis choisir le pays :
+echo 'options iwlmvm lar_mcc=FR' | sudo tee /etc/modprobe.d/98-iwlmvm-mcc.conf
+sudo modprobe -r iwlmld iwlmvm iwlwifi; sudo modprobe iwlmvm
+sudo dmesg | grep 'LAR:'            # attendu : "LAR: MCC impose au firmware : FR"
+```
+
+Sans le paramètre, le comportement est inchangé. Un code invalide ou refusé par le firmware est
+journalisé et **n'est jamais fatal** (le regdomain précédent est conservé).
+
+> **Responsabilité.** Ce paramètre fait appliquer au firmware les règles d'un autre pays que
+> celui où la carte émet. Il ne rend pas légal ce qui ne l'est pas là où tu es : vérifie la
+> réglementation locale (puissance, bandes, usage intérieur). Pour `FR` : 5150-5250 MHz en
+> intérieur uniquement ; les canaux DFS restent inutilisables en AP car le firmware n'a pas de
+> détection radar (§10) ; ne force pas ces canaux.
+
+Non testé à la date d'écriture : le patch 0003 est vérifié à l'application (`patch`) mais pas
+encore compilé ni chargé sur la carte. Rapporter le résultat de `dmesg | grep 'LAR:'`.
+
+## 13. Mise à jour du noyau
 
 `uname -r` change → `/usr/lib/modules/<nouveau>/updates/` est vide et le `iwlwifi` stock
-revient : refaire §4 à §8. Le regdomain, lui, persiste (`/etc/modprobe.d` et l'unité systemd).
+revient : refaire §4 à §8 (et le patch 0003 si utilisé). Le regdomain, lui, persiste (`/etc/modprobe.d` et l'unité systemd).
 
-## 13. Retour arrière
+## 14. Retour arrière
 
 ```bash
 KVER=$(uname -r)
@@ -292,6 +334,7 @@ sudo modprobe -r iwlmld iwlmvm iwlwifi; sudo modprobe iwlmvm
 iwlwifi-lar-off-7.4rc3.patch    patch 0001 — mac80211.c + ops.c (fin du self-managed)
 iwlwifi-lar-off-v2-nvm.patch    patch 0002 — nvm.c (fin des push de regd FW)
 patch-nvm-v2.sh                 application idempotente et vérifiée du patch 0002
+iwlwifi-lar-off-v3-mcc.patch    patch 0003 — paramètre lar_mcc=XX (pays imposé au firmware)
 build-iwlwifi-manjaro.sh        compilation hors arbre + installation dans updates/
 dual-ap-sta.sh                  AP + STA simultanés (même canal que l'uplink) + NAT
 ```
