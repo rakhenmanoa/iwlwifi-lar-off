@@ -1,6 +1,10 @@
+# Patch 0001 - iwlwifi/iwlmvm : le regdomain du firmware (LAR/MCC) n'est plus applique a cfg80211.
+# Regenere contre Linux 7.4-rc5 ; s'applique avec : patch -p1 < ce_fichier  (depuis drivers/net/wireless/intel/iwlwifi)
+# Les cartes sans LAR gardent REGULATORY_CUSTOM_REG | REGULATORY_DISABLE_BEACON_HINTS.
+
 --- a/mvm/mac80211.c
 +++ b/mvm/mac80211.c
-@@ -175,20 +175,9 @@
+@@ -175,20 +175,9 @@ struct ieee80211_regdomain *iwl_mvm_get_regdomain(struct wiphy *wiphy,
  
  void iwl_mvm_update_changed_regdom(struct iwl_mvm *mvm)
  {
@@ -24,22 +28,23 @@
  }
  
  struct ieee80211_regdomain *iwl_mvm_get_current_regdomain(struct iwl_mvm *mvm,
-@@ -543,11 +532,7 @@
+@@ -543,9 +532,10 @@ int iwl_mvm_mac_setup_register(struct iwl_mvm *mvm)
  	hw->wiphy->features |= NL80211_FEATURE_HT_IBSS;
  
  	hw->wiphy->regulatory_flags |= REGULATORY_ENABLE_RELAX_NO_IR;
 -	if (iwl_mvm_is_lar_supported(mvm))
 -		hw->wiphy->regulatory_flags |= REGULATORY_WIPHY_SELF_MANAGED;
 -	else
--		hw->wiphy->regulatory_flags |= REGULATORY_CUSTOM_REG |
--					       REGULATORY_DISABLE_BEACON_HINTS;
-+	/* PATCH-LAR: wiphy non self-managed, pas de regd propre -> cfg80211 + regdb */
++	/* PATCH-LAR: jamais self-managed : cfg80211 + wireless-regdb font foi.
++	 * On garde la branche historique des cartes sans LAR (CUSTOM_REG).
++	 */
++	if (!iwl_mvm_is_lar_supported(mvm))
+ 		hw->wiphy->regulatory_flags |= REGULATORY_CUSTOM_REG |
+ 					       REGULATORY_DISABLE_BEACON_HINTS;
  
- 	if (mvm->trans->mac_cfg->device_family >= IWL_DEVICE_FAMILY_AX210)
- 		wiphy_ext_feature_set(hw->wiphy,
 --- a/mvm/ops.c
 +++ b/mvm/ops.c
-@@ -865,10 +865,7 @@
+@@ -865,10 +865,7 @@ static int iwl_mvm_start_get_nvm(struct iwl_mvm *mvm)
  	ret = iwl_run_init_mvm_ucode(mvm);
  	if (ret && ret != -ERFKILL)
  		iwl_fw_dbg_error_collect(&mvm->fwrt, FW_DBG_TRIGGER_DRIVER);

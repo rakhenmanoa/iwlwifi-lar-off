@@ -30,12 +30,21 @@ Deux patchs indépendants, **à appliquer tous les deux** :
 
 | Fichier | Cible | Effet |
 |---|---|---|
-| `iwlwifi-lar-off-7.4rc3.patch` | `mvm/mac80211.c`, `mvm/ops.c` | `iwl_mvm_update_changed_regdom()` devient vide ; plus de `REGULATORY_WIPHY_SELF_MANAGED`, plus de `CUSTOM_REG`/`DISABLE_BEACON_HINTS` ; plus de self-managed ni d'`iwl_mvm_init_mcc()` au démarrage. |
+| `iwlwifi-lar-off-7.4rc3.patch` | `mvm/mac80211.c`, `mvm/ops.c` | `iwl_mvm_update_changed_regdom()` devient vide ; plus de `REGULATORY_WIPHY_SELF_MANAGED` (les cartes sans LAR gardent leur `CUSTOM_REG`/`DISABLE_BEACON_HINTS` d'origine) ; plus de self-managed ni d'`iwl_mvm_init_mcc()` au démarrage. |
 | `iwlwifi-lar-off-v2-nvm.patch` (ou `patch-nvm-v2.sh`) | `mvm/nvm.c` | Les deux `regulatory_set_wiphy_regd*()` — init MCC synchrone et mise à jour CHUB — ne poussent plus rien vers cfg80211. |
 
 Ce qui **reste** intact : le firmware reçoit toujours son MCC, `mvm->mcc_src` et
 `lar_regdom_set` sont toujours renseignés, la SAR/le WGDS sont toujours lus. On ne
 désactive que la propagation du domaine FW vers la pile réseau.
+
+**Limites** (vérifiées sur les sources Linux 7.4-rc5) :
+
+- le LAR n'est pas coupé *dans le firmware* : il peut encore refuser d'émettre sur un canal que
+  cfg80211 autorise. Le patch aligne le pilote sur `wireless-regdb`, il ne déverrouille rien ;
+- seul `iwlmvm` est patché. `iwlmld` (cartes récentes, `mld/mcc.c`) ne l'est pas ;
+- au réveil d'une veille WoWLAN, `iwl_mvm_init_fw_regd()` renvoie `-ENOENT` (wiphy non
+  self-managed) : le pilote journalise `Failed to initialize D3 LAR information`. C'est sans
+  conséquence, la reprise continue.
 
 Ce qui change : c'est `wireless-regdb` qui décide, donc `iw reg set FR` (ou l'option module
 `ieee80211_regdom=FR`) est réellement appliqué — y compris les canaux DFS autorisés en AP.
@@ -60,7 +69,9 @@ Les `.ko` doivent être compilés avec **exactement** la version qui tourne (`un
 ```bash
 KREL=$(uname -r); KREL=${KREL%%-*}
 mkdir -p ~/iwl-build && cd ~/iwl-build
-curl -LO https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KREL.tar.xz
+# version finale : cdn.kernel.org ; pour une -rcN, prendre le snapshot git correspondant
+# (ex. https://git.kernel.org/torvalds/t/linux-$KREL.tar.gz) et adapter la ligne ci-dessous
+curl -LO https://cdn.kernel.org/pub/linux/kernel/v${KREL%%.*}.x/linux-$KREL.tar.xz
 tar xf linux-$KREL.tar.xz
 rm -rf iwlwifi && cp -r linux-$KREL/drivers/net/wireless/intel/iwlwifi iwlwifi
 cd iwlwifi
@@ -75,9 +86,13 @@ bash /chemin/patch-nvm-v2.sh
 # attendu : 2 marqueurs "PATCH-LAR(nvm)" et 0 occurrence restante de regulatory_set_wiphy_regd
 ```
 
+Le patch 0001 est régénéré contre Linux 7.4-rc5 (`patch` tolère les décalages de lignes).
 `patch-nvm-v2.sh` fait la même chose que `iwlwifi-lar-off-v2-nvm.patch` en version
-idempotente (elle sauvegarde `mvm/nvm.c.orig-lar`). Les deux marqueurs `PATCH-LAR` dans
-`mvm/mac80211.c` et `mvm/ops.c` sont vérifiés par le script de compilation.
+idempotente (elle sauvegarde `mvm/nvm.c.orig-lar`). Chaque substitution est vérifiée
+séparément : si le code amont a changé, le script **échoue** au lieu de dire « déjà appliqué ». Les marqueurs `PATCH-LAR` dans
+`mvm/mac80211.c`, `mvm/ops.c` et `mvm/nvm.c` sont vérifiés par le script de compilation, qui
+contrôle aussi le `vermagic` des `.ko` produits. Pour vérifier que les sources correspondent au
+noyau courant, écris leur version dans `~/iwl-build/.kernel-version` (ex. `7.4.0-rc4`).
 
 ## 6. Compiler et installer
 
@@ -97,7 +112,7 @@ modinfo -F vermagic ~/iwl-build/iwlwifi/iwlwifi.ko     # doit finir par $KVER
 while IFS= read -r ko; do sudo install -D -m644 "$ko" "$MODDIR/$(basename "$ko")"; done \
   < <(find ~/iwl-build/iwlwifi -name '*.ko')
 sudo depmod -a "$KVER"
-sudo modprobe -r iwlmvm iwlwifi && sudo modprobe iwlmvm
+sudo modprobe -r iwlmld iwlmvm iwlwifi; sudo modprobe iwlmvm
 ```
 
 Règles :
@@ -154,7 +169,8 @@ l'uplink et génère la conf hostapd en conséquence (20/40/80 MHz, `ht_capab`, 
 
 ```bash
 sudo bash dual-ap-sta.sh [uplink] [ssid] [passphrase]   # défauts : wlp9s0 test-lar-off
-sudo bash dual-ap-sta.sh --down
+sudo bash dual-ap-sta.sh --down [uplink]                # même uplink qu'au lancement
+# passphrase absente (ou variable AP_PSK) : un mot de passe aléatoire est généré et affiché
 ```
 
 Il crée `ap0` (`iw phy ... interface add ap0 type __ap`), le marque `unmanaged` dans
@@ -163,8 +179,13 @@ NetworkManager, écrit `/etc/hostapd/hostapd-dual.conf`, pose `10.10.10.1/24` + 
 
 - Ne jamais arrêter/redémarrer NetworkManager : il porte le `wpa_supplicant` de l'uplink.
 - Ne pas faire `nmcli radio wifi off` : rfkill soft-block, et l'AP tombe avec la STA.
-- Démonter : `sudo bash dual-ap-sta.sh --down` (supprime `ap0`, les règles iptables, le
-  fichier `unmanaged`, et rend l'interface à NetworkManager).
+- Démonter : Ctrl-C (démontage automatique) ou, depuis un autre terminal,
+  `sudo bash dual-ap-sta.sh --down <uplink>` (arrête hostapd/dnsmasq, supprime `ap0` et les règles
+  iptables, restaure `ip_forward`, retire le fichier `unmanaged`).
+- La conf hostapd (qui contient la passphrase) et le log sont en mode 600.
+- Largeur/offset : l'AP reprend la largeur de l'uplink ; `[HT40+]`/`[HT40-]` et `seg0` sont
+  calculés à partir du canal (36→+, 40→−, 149→+, 153→− …) et du centre 80 MHz
+  (`(centre−5000)/5`).
 
 Débits mesurés dans cette configuration (80 MHz, canal 36, client ath11k QCNFA765) :
 297 Mbit/s client→PC, 576 Mbit/s PC→client, STA à `866.7 Mbit/s VHT-MCS9 80 MHz NSS2`,
@@ -262,7 +283,7 @@ KVER=$(uname -r)
 sudo rm -f /usr/lib/modules/$KVER/updates/{iwlwifi,iwlmvm,iwlmld}.ko
 sudo depmod -a $KVER
 sudo mkinitcpio -P          # si iwlwifi était dans l'initramfs
-sudo modprobe -r iwlmvm iwlwifi && sudo modprobe iwlmvm
+sudo modprobe -r iwlmld iwlmvm iwlwifi; sudo modprobe iwlmvm
 ```
 
 ## Fichiers
@@ -270,7 +291,7 @@ sudo modprobe -r iwlmvm iwlwifi && sudo modprobe iwlmvm
 ```
 iwlwifi-lar-off-7.4rc3.patch    patch 0001 — mac80211.c + ops.c (fin du self-managed)
 iwlwifi-lar-off-v2-nvm.patch    patch 0002 — nvm.c (fin des push de regd FW)
-patch-nvm-v2.sh                 application idempotente du patch 0002
+patch-nvm-v2.sh                 application idempotente et vérifiée du patch 0002
 build-iwlwifi-manjaro.sh        compilation hors arbre + installation dans updates/
 dual-ap-sta.sh                  AP + STA simultanés (même canal que l'uplink) + NAT
 ```
