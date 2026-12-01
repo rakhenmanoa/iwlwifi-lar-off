@@ -310,8 +310,24 @@ journalisé et **n'est jamais fatal** (le regdomain précédent est conservé).
 > intérieur uniquement ; les canaux DFS restent inutilisables en AP car le firmware n'a pas de
 > détection radar (§10) ; ne force pas ces canaux.
 
-Non testé à la date d'écriture : le patch 0003 est vérifié à l'application (`patch`) mais pas
-encore compilé ni chargé sur la carte. Rapporter le résultat de `dmesg | grep 'LAR:'`.
+**Résultat du test (AX1650x, firmware `cc-a0-77`, à Madagascar) : échec.** Le patch 0004
+(`iwlwifi-lar-off-v4-diag.patch`) journalise la réponse brute du firmware :
+
+```
+LAR: pays courant du firmware avant demande : 00
+LAR: reponse brute FW : status=4 mcc=0x3030 source=7 canaux=51 cap=0x0000003f
+LAR: MCC demande FR (source 0) -> le firmware repond 00
+```
+
+`status=4` = `MCC_RESP_ILLEGAL` : le firmware **refuse** le pays demandé et retombe sur le
+domaine monde `00` (`source=7` = `MCC_SOURCE_DEFAULT`), où le 5 GHz reste passif. Même
+résultat avec `lar_mcc_src=2` (BIOS), `9` (API) et `0`. Le choix du pays reste donc sous le
+contrôle du firmware : le pilote ne peut pas l'imposer.
+
+Conclusion pour ce matériel, hors d'un pays où le firmware autorise l'émission 5 GHz :
+**AP 2,4 GHz uniquement**. Pour un AP 5 GHz, utiliser une radio dont le pays détecté autorise
+l'émission, ou faire corriger la règle à la source (Intel / `wireless-regdb`) si la
+réglementation locale l'autorise. Ce dépôt ne cherche pas à contourner le firmware.
 
 ## 13. Mise à jour du noyau
 
@@ -334,7 +350,8 @@ sudo modprobe -r iwlmld iwlmvm iwlwifi; sudo modprobe iwlmvm
 iwlwifi-lar-off-7.4rc3.patch    patch 0001 — mac80211.c + ops.c (fin du self-managed)
 iwlwifi-lar-off-v2-nvm.patch    patch 0002 — nvm.c (fin des push de regd FW)
 patch-nvm-v2.sh                 application idempotente et vérifiée du patch 0002
-iwlwifi-lar-off-v3-mcc.patch    patch 0003 — paramètre lar_mcc=XX (pays imposé au firmware)
+iwlwifi-lar-off-v3-mcc.patch    patch 0003 — paramètre lar_mcc=XX (demande de pays au firmware ; refusée ici)
+iwlwifi-lar-off-v4-diag.patch   patch 0004 — diagnostic : réponse brute du firmware au MCC
 build-iwlwifi-manjaro.sh        compilation hors arbre + installation dans updates/
 dual-ap-sta.sh                  AP + STA simultanés (même canal que l'uplink) + NAT
 ```
